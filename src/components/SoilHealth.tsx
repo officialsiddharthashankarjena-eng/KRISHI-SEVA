@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { SavedRecommendation, SoilRecord } from '../types/krishi';
 import { getLanguageByCode } from '../data/translations';
-import { compressImageToDataUrl } from '../utils/media';
+import { compressImageToDataUrl, safeParseJsonResponse } from '../utils/media';
 
 interface SoilPhotoResult {
   soilTextureIndicators: string;
@@ -115,7 +115,10 @@ export function SoilHealth({
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as { result?: SoilPhotoResult; error?: string };
+      const data = await safeParseJsonResponse<{ result?: SoilPhotoResult; error?: string }>(
+        res,
+        'Could not analyze soil photo.'
+      );
       if (!res.ok || !data.result) {
         throw new Error(data.error || 'Could not analyze soil photo.');
       }
@@ -160,7 +163,10 @@ export function SoilHealth({
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as { result?: SoilLabResult; error?: string };
+      const data = await safeParseJsonResponse<{ result?: SoilLabResult; error?: string }>(
+        res,
+        'Could not interpret soil lab data.'
+      );
       if (!res.ok || !data.result) {
         throw new Error(data.error || 'Could not interpret soil lab data.');
       }

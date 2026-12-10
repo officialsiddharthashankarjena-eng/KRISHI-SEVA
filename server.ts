@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
@@ -1098,6 +1098,29 @@ app.post('/api/transcribe', async (req: Request, res: Response) => {
   } catch (err) {
     return handleAiError(res, err, 'transcribe');
   }
+});
+
+// Catch unknown /api routes & Express middleware errors as JSON (never <!DOCTYPE html>)
+app.all('/api/*', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'Requested API route was not found.' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    return next(err);
+  }
+  const anyErr = err as { status?: number; type?: string; message?: string };
+  if (anyErr?.type === 'entity.too.large' || anyErr?.status === 413) {
+    return res.status(413).json({
+      error: 'The uploaded image is too large. Please try a smaller or cropped photograph.',
+    });
+  }
+  if (anyErr?.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid request format sent to AI server.' });
+  }
+  return res.status(anyErr?.status || 500).json({
+    error: anyErr?.message || 'Unexpected AI server error. Please try again.',
+  });
 });
 
 async function startServer() {

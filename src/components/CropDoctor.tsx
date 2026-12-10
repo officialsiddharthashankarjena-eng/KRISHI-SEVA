@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { DiseaseDetectionRecord, SavedRecommendation } from '../types/krishi';
 import { getLanguageByCode } from '../data/translations';
-import { compressImageToDataUrl, speakTextWithFallback, stopActiveSpeech } from '../utils/media';
+import { compressImageToDataUrl, safeParseJsonResponse, speakTextWithFallback, stopActiveSpeech } from '../utils/media';
 
 interface CropDoctorResult {
   probableIdentification: string;
@@ -100,7 +100,10 @@ export function CropDoctor({ languageCode, onLogDetection, onSaveOffline }: Crop
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as CropDoctorResult & { error?: string };
+      const data = await safeParseJsonResponse<CropDoctorResult & { error?: string }>(
+        res,
+        'Could not analyze crop photograph.'
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Could not analyze crop photograph.');
       }

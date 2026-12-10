@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ChatMessage, ConsultationRecord, SavedRecommendation } from '../types/krishi';
 import { INDIAN_LANGUAGES, getLanguageByCode } from '../data/translations';
-import { compressImageToDataUrl, speakTextWithFallback, stopActiveSpeech } from '../utils/media';
+import { compressImageToDataUrl, safeParseJsonResponse, speakTextWithFallback, stopActiveSpeech } from '../utils/media';
 import { FormattedMessage } from './FormattedMessage';
 
 interface KrishiSakhaChatProps {
@@ -129,7 +129,10 @@ export function KrishiSakhaChat({
               language: activeLang.name,
             }),
           });
-          const data = (await res.json()) as { transcript?: string; error?: string };
+          const data = await safeParseJsonResponse<{ transcript?: string; error?: string }>(
+            res,
+            'Voice transcription failed.'
+          );
           if (!res.ok) {
             throw new Error(data.error || 'Voice transcription failed.');
           }
@@ -174,7 +177,10 @@ export function KrishiSakhaChat({
         }),
       });
 
-      const data = (await res.json()) as { reply?: string; error?: string; code?: string };
+      const data = await safeParseJsonResponse<{ reply?: string; error?: string; code?: string }>(
+        res,
+        'Unable to reach KRISHI SAKHA.'
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Unable to reach KRISHI SAKHA.');
       }

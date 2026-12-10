@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bookmark, CheckCircle2, Loader2, RotateCcw, Sprout } from 'lucide-react';
 import { LocationSelection, SavedRecommendation } from '../types/krishi';
 import { getLanguageByCode } from '../data/translations';
+import { safeParseJsonResponse } from '../utils/media';
 
 interface CropStage {
   stageTitle: string;
@@ -79,7 +80,10 @@ export function CropManagement({ location, languageCode, onSaveOffline }: CropMa
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as CropPlanResult & { error?: string };
+      const data = await safeParseJsonResponse<CropPlanResult & { error?: string }>(
+        res,
+        'Could not generate crop management plan.'
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Could not generate crop management plan.');
       }

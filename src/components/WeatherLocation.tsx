@@ -28,6 +28,7 @@ import {
 } from '../types/krishi';
 import { INDIAN_STATES_DATA } from '../data/indianRegions';
 import { getLanguageByCode } from '../data/translations';
+import { safeParseJsonResponse } from '../utils/media';
 
 interface WeatherAdvicePayload {
   irrigationAdvice: string;
@@ -107,7 +108,10 @@ export function WeatherLocation({
         const res = await fetch(
           `/api/weather?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&lang=${encodeURIComponent(languageCode)}`
         );
-        const data = (await res.json()) as WeatherResponsePayload & { error?: string };
+        const data = await safeParseJsonResponse<WeatherResponsePayload & { error?: string }>(
+          res,
+          'Could not load meteorological data.'
+        );
         if (!res.ok) {
           throw new Error(data.error || 'Could not load meteorological data.');
         }
@@ -249,7 +253,10 @@ export function WeatherLocation({
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as WeatherAdvicePayload & { error?: string };
+      const data = await safeParseJsonResponse<WeatherAdvicePayload & { error?: string }>(
+        res,
+        'Could not generate AI weather advice.'
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Could not generate AI weather advice.');
       }

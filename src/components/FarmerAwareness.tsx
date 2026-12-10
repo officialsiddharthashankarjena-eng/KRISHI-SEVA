@@ -3,6 +3,7 @@ import { ExternalLink, Loader2, RotateCcw, Search, ShieldCheck } from 'lucide-re
 import { VERIFIED_GOVT_SCHEMES } from '../data/indianRegions';
 import { getLanguageByCode } from '../data/translations';
 import { FormattedMessage } from './FormattedMessage';
+import { safeParseJsonResponse } from '../utils/media';
 
 interface FarmerAwarenessProps {
   languageCode: string;
@@ -42,11 +43,11 @@ export function FarmerAwareness({ languageCode, stateName }: FarmerAwarenessProp
           language: activeLang.name,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         summary?: string;
         sources?: Array<{ uri: string; title: string }>;
         error?: string;
-      };
+      }>(res, 'Could not retrieve grounded agricultural advisories.');
       if (!res.ok) {
         throw new Error(data.error || 'Could not retrieve grounded agricultural advisories.');
       }
