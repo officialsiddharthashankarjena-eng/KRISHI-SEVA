@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ExternalLink, Loader2, Search, ShieldCheck } from 'lucide-react';
+import { ExternalLink, Loader2, RotateCcw, Search, ShieldCheck } from 'lucide-react';
 import { VERIFIED_GOVT_SCHEMES } from '../data/indianRegions';
 import { getLanguageByCode } from '../data/translations';
+import { FormattedMessage } from './FormattedMessage';
 
 interface FarmerAwarenessProps {
   languageCode: string;
@@ -126,15 +127,24 @@ export function FarmerAwareness({ languageCode, stateName }: FarmerAwarenessProp
         </div>
 
         {searchError && (
-          <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm">
-            {searchError}
+          <div className="mt-4 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
+            <span>{searchError}</span>
+            <button
+              type="button"
+              disabled={searching}
+              onClick={() => handleSearchAdvisories()}
+              className="px-3 py-1.5 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Retry Search</span>
+            </button>
           </div>
         )}
 
         {searchResult && (
           <div className="mt-5 p-5 rounded-xl bg-[#FAFAF0] border border-[#14532D]/12 space-y-4">
-            <div className="text-sm text-[#1F2937] whitespace-pre-wrap leading-relaxed">
-              {searchResult.summary}
+            <div className="text-sm text-[#1F2937]">
+              <FormattedMessage text={searchResult.summary} />
             </div>
             {searchResult.sources.length > 0 && (
               <div className="pt-3 border-t border-[#14532D]/10">

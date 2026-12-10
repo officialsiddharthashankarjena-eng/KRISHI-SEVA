@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, CheckCircle2, Loader2, Sprout } from 'lucide-react';
+import { Bookmark, CheckCircle2, Loader2, RotateCcw, Sprout } from 'lucide-react';
 import { LocationSelection, SavedRecommendation } from '../types/krishi';
 import { getLanguageByCode } from '../data/translations';
 
@@ -242,8 +242,17 @@ export function CropManagement({ location, languageCode, onSaveOffline }: CropMa
 
         <div className="lg:col-span-8">
           {error && (
-            <div role="alert" className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm mb-6">
-              {error}
+            <div role="alert" className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm mb-6 flex flex-wrap items-center justify-between gap-3">
+              <span>{error}</span>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={generatePlan}
+                className="px-3.5 py-2 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Retry Plan</span>
+              </button>
             </div>
           )}
 

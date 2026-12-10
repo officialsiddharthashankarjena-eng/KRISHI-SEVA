@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { MotionConfig, motion } from 'motion/react';
-import { PageRoute } from './types/krishi';
+import { ChatMessage, PageRoute } from './types/krishi';
+import { getLanguageByCode } from './data/translations';
 import {
   WorkspaceState,
   clearWorkspaceState,
@@ -27,6 +28,29 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [aiDemoMode, setAiDemoMode] = useState(false);
   const [pendingSakhaPrompt, setPendingSakhaPrompt] = useState<string | null>(null);
+  const [sakhaMessages, setSakhaMessages] = useState<ChatMessage[]>(() => {
+    const lang = getLanguageByCode(workspace.profile.preferredLanguage);
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        text: `${lang.greeting}\n\nYou can ask about crop diseases, insect attacks, fertilizers, irrigation, or soil health in ${lang.name}. Attach a plant photo or tap the microphone to speak.`,
+        timestamp: new Date().toISOString(),
+      },
+    ];
+  });
+
+  const handleResetSakhaChat = (langCode: string) => {
+    const lang = getLanguageByCode(langCode);
+    setSakhaMessages([
+      {
+        id: `welcome-${Date.now()}`,
+        role: 'assistant',
+        text: `${lang.greeting}\n\nYou can ask about crop diseases, insect attacks, fertilizers, irrigation, or soil health in ${lang.name}. Attach a plant photo or tap the microphone to speak.`,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+  };
 
   useEffect(() => {
     saveWorkspaceState(workspace);
@@ -130,6 +154,9 @@ export default function App() {
               onChangeLanguage={handleChangeLanguage}
               locationLabel={workspace.profile.location.formattedAddress}
               farmerContext={farmerContext}
+              messages={sakhaMessages}
+              setMessages={setSakhaMessages}
+              onResetChat={() => handleResetSakhaChat(workspace.profile.preferredLanguage)}
               initialPrompt={pendingSakhaPrompt}
               onConsumeInitialPrompt={() => setPendingSakhaPrompt(null)}
               onSaveConsultation={(record) =>

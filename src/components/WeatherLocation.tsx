@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Loader2,
   MapPin,
+  RotateCcw,
   Sun,
   Wind,
 } from 'lucide-react';
@@ -738,8 +739,17 @@ export function WeatherLocation({
             </div>
 
             {adviceError && (
-              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm">
-                {adviceError}
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
+                <span>{adviceError}</span>
+                <button
+                  type="button"
+                  disabled={adviceLoading}
+                  onClick={generateFarmingAdvice}
+                  className="px-3.5 py-2 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Retry Advice</span>
+                </button>
               </div>
             )}
 

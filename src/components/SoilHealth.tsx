@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FlaskConical,
   Loader2,
+  RotateCcw,
   Sprout,
   Upload,
 } from 'lucide-react';
@@ -269,8 +270,17 @@ export function SoilHealth({
       </div>
 
       {error && (
-        <div role="alert" className="mb-6 p-4 rounded-xl bg-red-50 border border-red-200 text-red-900 text-sm">
-          {error}
+        <div role="alert" className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex flex-wrap items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => (tab === 'photo' ? analyzeSoilPhoto() : analyzeLabReport())}
+            className="px-3.5 py-2 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 

@@ -62,15 +62,151 @@ function parseDataUrlOrBase64(input: string, fallbackMime = 'image/jpeg'): { mim
   return { mimeType: fallbackMime, data: trimmed };
 }
 
+function extractReadableError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : 'Unexpected AI service error';
+  let status = 502;
+  let cleanMessage = raw;
+
+  try {
+    const jsonStart = raw.indexOf('{');
+    if (jsonStart >= 0) {
+      const parsed = JSON.parse(raw.slice(jsonStart)) as {
+        error?: { code?: number; message?: string; status?: string };
+      };
+      if (parsed.error?.code) status = parsed.error.code;
+      if (parsed.error?.message) cleanMessage = parsed.error.message;
+    }
+  } catch {
+    // Use regex fallback below
+  }
+
+  const statusMatch = /\b(400|403|404|429|500|503)\b/.exec(raw);
+  if (status === 502 && statusMatch) {
+    status = Number(statusMatch[1]);
+  }
+
+  if (status === 503 || cleanMessage.toLowerCase().includes('high demand')) {
+    return {
+      status: 503,
+      message: 'The AI service is experiencing temporary high demand. Please wait a moment and try again.',
+    };
+  }
+  if (status === 429 || cleanMessage.toLowerCase().includes('quota')) {
+    return {
+      status: 429,
+      message: 'API request quota reached right now. Please try again shortly or check your API key plan in Settings > Secrets.',
+    };
+  }
+  if (status === 403 || cleanMessage.toLowerCase().includes('api_key_invalid')) {
+    return {
+      status,
+      message: 'The configured GEMINI_API_KEY was rejected or lacks permission. Please verify it in Settings > Secrets.',
+    };
+  }
+
+  return { status: status >= 400 && status < 600 ? status : 502, message: cleanMessage };
+}
+
 function handleAiError(res: Response, err: unknown, context: string) {
   console.error(`[KRISHI SEVA ${context}]`, err);
-  const message = err instanceof Error ? err.message : 'Unexpected AI service error';
-  const statusMatch = /\b(400|403|404|429|500|503)\b/.exec(message);
-  const status = statusMatch ? Number(statusMatch[1]) : 502;
-  return res.status(status >= 400 && status < 600 ? status : 502).json({
+  const { status, message } = extractReadableError(err);
+  return res.status(status).json({
     error: message,
     context,
   });
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableError(err: unknown): boolean {
+  if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('500') ||
+    msg.includes('INTERNAL') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('aborted') ||
+    msg.includes('timed out') ||
+    msg.includes('fetch failed')
+  );
+}
+
+async function generateWithRetry(
+  client: GoogleGenAI,
+  params: {
+    contents: any;
+    systemInstruction?: string;
+    responseMimeType?: string;
+    responseSchema?: any;
+    tools?: any[];
+    preferFastLite?: boolean;
+  }
+) {
+  const attempts: Array<{
+    model: string;
+    thinkingLevel: ThinkingLevel;
+    delayMs: number;
+    timeoutMs: number;
+  }> = [
+    {
+      model: 'gemini-3.5-flash-lite',
+      thinkingLevel: params.preferFastLite ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+      delayMs: 0,
+      timeoutMs: 18000,
+    },
+    {
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: ThinkingLevel.LOW,
+      delayMs: 300,
+      timeoutMs: 12000,
+    },
+    {
+      model: 'gemini-3.5-flash-lite',
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      delayMs: 800,
+      timeoutMs: 15000,
+    },
+  ];
+
+  let lastErr: unknown;
+  for (const step of attempts) {
+    if (step.delayMs > 0) {
+      await sleep(step.delayMs);
+    }
+    try {
+      const config: Record<string, any> = {
+        thinkingConfig: { thinkingLevel: step.thinkingLevel },
+        abortSignal: AbortSignal.timeout(step.timeoutMs),
+      };
+      if (params.systemInstruction) config.systemInstruction = params.systemInstruction;
+      if (params.responseMimeType) config.responseMimeType = params.responseMimeType;
+      if (params.responseSchema) config.responseSchema = params.responseSchema;
+      if (params.tools) config.tools = params.tools;
+
+      return await client.models.generateContent({
+        model: step.model,
+        contents: params.contents,
+        config,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableError(err)) {
+        throw err;
+      }
+      console.warn(`[KRISHI SEVA retry] ${step.model} failed transiently, continuing...`);
+    }
+  }
+  throw lastErr;
 }
 
 const app = express();
@@ -104,7 +240,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       imageBase64,
       imageMimeType,
     } = req.body as {
-      messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+      messages: Array<{ role: 'user' | 'assistant'; text?: string; content?: string }>;
       language?: string;
       locationContext?: string;
       farmerContext?: string;
@@ -126,7 +262,8 @@ FARMER CONTEXT:
 - Farmer Profile & Crops: ${farmerContext || 'Not specified'}
 
 RESPONSE STRUCTURE & SAFETY RULES:
-When a farmer describes a crop problem, pest, disease, soil issue, or asks for farming guidance, organize your answer clearly with simple headings covering:
+- Answer the farmer's question directly and practically first.
+- When a farmer describes a crop problem, pest, disease, soil issue, or cultivation question, organize your answer clearly with concise, readable headings covering:
 1. Identification of the problem (or summary of what the farmer asked)
 2. Possible causes
 3. Severity assessment (Low / Moderate / High, and what visual signs indicate urgency)
@@ -135,6 +272,7 @@ When a farmer describes a crop problem, pest, disease, soil issue, or asks for f
 6. Scientific and evidence-based alternative treatments (safe, locally available options recommended by ICAR / State Agricultural Universities; remind farmers to follow label dosage, protective gear, and waiting periods)
 7. Prevention strategies for upcoming cycles
 8. Follow-up monitoring instructions (what to check in 3–7 days)
+- For simple greetings or general scheme/timing questions, answer directly and warmly without forcing unnecessary sections.
 
 CRITICAL ETHICS & ACCURACY:
 - Prioritize affordable, locally available, environmentally responsible practices.
@@ -142,28 +280,41 @@ CRITICAL ETHICS & ACCURACY:
 - If the image or description is unclear, or involves severe outbreak, soil toxicity, or chemical dosing, explicitly advise contacting the nearest Krishi Vigyan Kendra (KVK), State Agriculture Officer, or Kisan Call Centre (1800-180-1551).
 - Never claim a photo can measure soil pH, NPK, salinity, or micronutrients.`;
 
-    const recentMessages = messages.slice(-10);
-    const contents = recentMessages.map((m, idx) => {
-      const isLastUser = idx === recentMessages.length - 1 && m.role === 'user';
+    // Sanitize conversation history: strip leading assistant greeting and ensure alternating user/model turns
+    const recentMessages = messages
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: (m.text ?? m.content ?? '').trim() }))
+      .filter((m) => m.text);
+    const normalized: Array<{ role: 'user' | 'model'; parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> }> = [];
+
+    recentMessages.forEach((m, idx) => {
+      const role: 'user' | 'model' = m.role === 'assistant' ? 'model' : 'user';
+      if (normalized.length === 0 && role === 'model') {
+        return; // Gemini contents must begin with a user turn
+      }
+      const isLastUser = idx === recentMessages.length - 1 && role === 'user';
       const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
       if (isLastUser && imageBase64) {
         const parsed = parseDataUrlOrBase64(imageBase64, imageMimeType || 'image/jpeg');
         parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
       }
       parts.push({ text: m.text });
-      return {
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts,
-      };
+
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts.push(...parts);
+      } else {
+        normalized.push({ role, parts });
+      }
     });
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
+    if (normalized.length === 0) {
+      return res.status(400).json({ error: 'Please enter a question for KRISHI SAKHA.' });
+    }
+
+    const response = await generateWithRetry(client, {
+      contents: normalized,
+      systemInstruction,
     });
 
     return res.json({
@@ -210,51 +361,48 @@ Rules:
 - Never claim natural remedies work on every pest or are automatically harmless; note safe dilution/handling.
 - Always include a clear preliminary disclaimer.`;
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateWithRetry(client, {
       contents: {
         parts: [
           { inlineData: { mimeType: parsed.mimeType, data: parsed.data } },
           { text: prompt },
         ],
       },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            probableIdentification: { type: Type.STRING },
-            scientificName: { type: Type.STRING },
-            category: { type: Type.STRING, description: 'Fungal, Bacterial, Viral, Insect Pest, Nutrient Deficiency, Abiotic Stress, or Unclear' },
-            confidenceLevel: { type: Type.STRING, description: 'High, Moderate, or Low' },
-            confidencePercent: { type: Type.INTEGER },
-            severity: { type: Type.STRING, description: 'Mild, Moderate, Severe, or Unknown' },
-            visibleSymptoms: { type: Type.ARRAY, items: { type: Type.STRING } },
-            possibleCauses: { type: Type.ARRAY, items: { type: Type.STRING } },
-            immediateActions: { type: Type.ARRAY, items: { type: Type.STRING } },
-            naturalBiologicalControl: { type: Type.ARRAY, items: { type: Type.STRING } },
-            recommendedManagement: { type: Type.ARRAY, items: { type: Type.STRING } },
-            preventiveMeasures: { type: Type.ARRAY, items: { type: Type.STRING } },
-            seekExpertWhen: { type: Type.STRING },
-            disclaimer: { type: Type.STRING },
-          },
-          required: [
-            'probableIdentification',
-            'scientificName',
-            'category',
-            'confidenceLevel',
-            'confidencePercent',
-            'severity',
-            'visibleSymptoms',
-            'possibleCauses',
-            'immediateActions',
-            'naturalBiologicalControl',
-            'recommendedManagement',
-            'preventiveMeasures',
-            'seekExpertWhen',
-            'disclaimer',
-          ],
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          probableIdentification: { type: Type.STRING },
+          scientificName: { type: Type.STRING },
+          category: { type: Type.STRING, description: 'Fungal, Bacterial, Viral, Insect Pest, Nutrient Deficiency, Abiotic Stress, or Unclear' },
+          confidenceLevel: { type: Type.STRING, description: 'High, Moderate, or Low' },
+          confidencePercent: { type: Type.INTEGER },
+          severity: { type: Type.STRING, description: 'Mild, Moderate, Severe, or Unknown' },
+          visibleSymptoms: { type: Type.ARRAY, items: { type: Type.STRING } },
+          possibleCauses: { type: Type.ARRAY, items: { type: Type.STRING } },
+          immediateActions: { type: Type.ARRAY, items: { type: Type.STRING } },
+          naturalBiologicalControl: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recommendedManagement: { type: Type.ARRAY, items: { type: Type.STRING } },
+          preventiveMeasures: { type: Type.ARRAY, items: { type: Type.STRING } },
+          seekExpertWhen: { type: Type.STRING },
+          disclaimer: { type: Type.STRING },
         },
+        required: [
+          'probableIdentification',
+          'scientificName',
+          'category',
+          'confidenceLevel',
+          'confidencePercent',
+          'severity',
+          'visibleSymptoms',
+          'possibleCauses',
+          'immediateActions',
+          'naturalBiologicalControl',
+          'recommendedManagement',
+          'preventiveMeasures',
+          'seekExpertWhen',
+          'disclaimer',
+        ],
       },
     });
 
@@ -307,8 +455,7 @@ app.post('/api/soil-analyze', async (req: Request, res: Response) => {
       }
       const parsed = parseDataUrlOrBase64(imageBase64, imageMimeType || 'image/jpeg');
 
-      const response = await client.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithRetry(client, {
         contents: {
           parts: [
             { inlineData: { mimeType: parsed.mimeType, data: parsed.data } },
@@ -322,33 +469,31 @@ STRICT SCIENTIFIC RULE:
             },
           ],
         },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              soilTextureIndicators: { type: Type.STRING },
-              visibleOrganicMatter: { type: Type.STRING },
-              erosionIndicators: { type: Type.STRING },
-              surfaceCrusting: { type: Type.STRING },
-              waterloggingIndicators: { type: Type.STRING },
-              degradationSigns: { type: Type.STRING },
-              practicalPhysicalSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
-              labTestingRecommendation: { type: Type.STRING },
-              limitationsNotice: { type: Type.STRING },
-            },
-            required: [
-              'soilTextureIndicators',
-              'visibleOrganicMatter',
-              'erosionIndicators',
-              'surfaceCrusting',
-              'waterloggingIndicators',
-              'degradationSigns',
-              'practicalPhysicalSteps',
-              'labTestingRecommendation',
-              'limitationsNotice',
-            ],
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            soilTextureIndicators: { type: Type.STRING },
+            visibleOrganicMatter: { type: Type.STRING },
+            erosionIndicators: { type: Type.STRING },
+            surfaceCrusting: { type: Type.STRING },
+            waterloggingIndicators: { type: Type.STRING },
+            degradationSigns: { type: Type.STRING },
+            practicalPhysicalSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+            labTestingRecommendation: { type: Type.STRING },
+            limitationsNotice: { type: Type.STRING },
           },
+          required: [
+            'soilTextureIndicators',
+            'visibleOrganicMatter',
+            'erosionIndicators',
+            'surfaceCrusting',
+            'waterloggingIndicators',
+            'degradationSigns',
+            'practicalPhysicalSteps',
+            'labTestingRecommendation',
+            'limitationsNotice',
+          ],
         },
       });
 
@@ -369,38 +514,35 @@ If a lab report image is also attached, extract the measured values from the rep
 Return clear status evaluations (Low / Optimal / High with practical meaning), recommended organic & balanced soil amendments, suitable crops for this soil profile in India, and a reminder to verify fertilizer dosing with local Krishi Vigyan Kendra (KVK) agronomists.`,
     });
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateWithRetry(client, {
       contents: { parts },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            soilSummary: { type: Type.STRING },
-            soilPhAssessment: { type: Type.STRING },
-            nitrogenAssessment: { type: Type.STRING },
-            phosphorusAssessment: { type: Type.STRING },
-            potassiumAssessment: { type: Type.STRING },
-            organicCarbonAssessment: { type: Type.STRING },
-            micronutrientNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
-            recommendedAmendments: { type: Type.ARRAY, items: { type: Type.STRING } },
-            suitableCrops: { type: Type.ARRAY, items: { type: Type.STRING } },
-            labVerificationNote: { type: Type.STRING },
-          },
-          required: [
-            'soilSummary',
-            'soilPhAssessment',
-            'nitrogenAssessment',
-            'phosphorusAssessment',
-            'potassiumAssessment',
-            'organicCarbonAssessment',
-            'micronutrientNotes',
-            'recommendedAmendments',
-            'suitableCrops',
-            'labVerificationNote',
-          ],
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          soilSummary: { type: Type.STRING },
+          soilPhAssessment: { type: Type.STRING },
+          nitrogenAssessment: { type: Type.STRING },
+          phosphorusAssessment: { type: Type.STRING },
+          potassiumAssessment: { type: Type.STRING },
+          organicCarbonAssessment: { type: Type.STRING },
+          micronutrientNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recommendedAmendments: { type: Type.ARRAY, items: { type: Type.STRING } },
+          suitableCrops: { type: Type.ARRAY, items: { type: Type.STRING } },
+          labVerificationNote: { type: Type.STRING },
         },
+        required: [
+          'soilSummary',
+          'soilPhAssessment',
+          'nitrogenAssessment',
+          'phosphorusAssessment',
+          'potassiumAssessment',
+          'organicCarbonAssessment',
+          'micronutrientNotes',
+          'recommendedAmendments',
+          'suitableCrops',
+          'labVerificationNote',
+        ],
       },
     });
 
@@ -672,8 +814,11 @@ app.post('/api/weather-advice', async (req: Request, res: Response) => {
       language?: string;
     };
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    if (!weatherData) {
+      return res.status(400).json({ error: 'Weather data is required for AI weather advice.' });
+    }
+
+    const response = await generateWithRetry(client, {
       contents: `You are KRISHI SAKHA agricultural meteorologist.
 Interpret this REAL meteorological data (explicitly respecting the difference between observed current conditions and 7-day forecast probabilities) for an Indian farmer.
 Location: ${locationName}.
@@ -682,38 +827,37 @@ Response Language: ${language}.
 Weather JSON: ${JSON.stringify(weatherData)}
 
 Provide clear, practical recommendations and explicit extreme weather risk flags (heatwave if >= 40°C, heavy rain if >= 35mm/day, drought/dry spell if 0mm rain + low humidity).`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            irrigationAdvice: { type: Type.STRING },
-            fertilizerTiming: { type: Type.STRING },
-            rainCropProtection: { type: Type.STRING },
-            harvestingPrecautions: { type: Type.STRING },
-            pestDiseaseRiskAlerts: { type: Type.ARRAY, items: { type: Type.STRING } },
-            extremeWeatherAlerts: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  type: { type: Type.STRING },
-                  severity: { type: Type.STRING },
-                  message: { type: Type.STRING },
-                },
-                required: ['type', 'severity', 'message'],
+      preferFastLite: true,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          irrigationAdvice: { type: Type.STRING },
+          fertilizerTiming: { type: Type.STRING },
+          rainCropProtection: { type: Type.STRING },
+          harvestingPrecautions: { type: Type.STRING },
+          pestDiseaseRiskAlerts: { type: Type.ARRAY, items: { type: Type.STRING } },
+          extremeWeatherAlerts: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                type: { type: Type.STRING },
+                severity: { type: Type.STRING },
+                message: { type: Type.STRING },
               },
+              required: ['type', 'severity', 'message'],
             },
           },
-          required: [
-            'irrigationAdvice',
-            'fertilizerTiming',
-            'rainCropProtection',
-            'harvestingPrecautions',
-            'pestDiseaseRiskAlerts',
-            'extremeWeatherAlerts',
-          ],
         },
+        required: [
+          'irrigationAdvice',
+          'fertilizerTiming',
+          'rainCropProtection',
+          'harvestingPrecautions',
+          'pestDiseaseRiskAlerts',
+          'extremeWeatherAlerts',
+        ],
       },
     });
 
@@ -746,8 +890,7 @@ app.post('/api/crop-plan', async (req: Request, res: Response) => {
       language = 'English',
     } = req.body as Record<string, string>;
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateWithRetry(client, {
       contents: `Generate a complete, practical 11-stage Indian crop management guide in "${language}".
 Crop: ${crop}
 Location: ${district}, ${state}, India
@@ -756,29 +899,27 @@ Soil Type: ${soilType}
 Water Source: ${waterSource}
 Preferred Variety: ${variety || 'Recommend regionally suited ICAR / SAU certified varieties'}
 Soil Test / Resource Notes: ${soilNotes || 'Standard smallholder farm resources'}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            overview: { type: Type.STRING },
-            stages: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  stageTitle: { type: Type.STRING },
-                  timing: { type: Type.STRING },
-                  guidance: { type: Type.STRING },
-                  keyChecklist: { type: Type.ARRAY, items: { type: Type.STRING } },
-                },
-                required: ['stageTitle', 'timing', 'guidance', 'keyChecklist'],
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          overview: { type: Type.STRING },
+          stages: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                stageTitle: { type: Type.STRING },
+                timing: { type: Type.STRING },
+                guidance: { type: Type.STRING },
+                keyChecklist: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
+              required: ['stageTitle', 'timing', 'guidance', 'keyChecklist'],
             },
-            sustainabilityTip: { type: Type.STRING },
           },
-          required: ['overview', 'stages', 'sustainabilityTip'],
+          sustainabilityTip: { type: Type.STRING },
         },
+        required: ['overview', 'stages', 'sustainabilityTip'],
       },
     });
 
@@ -805,25 +946,46 @@ app.post('/api/knowledge-search', async (req: Request, res: Response) => {
       language?: string;
     };
 
-    const response = await client.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Search and summarize verified Government of India agricultural information, schemes, or IMD/ICAR advisories for: "${query}" (Region: ${state}).
+    try {
+      const response = await client.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Search and summarize verified Government of India agricultural information, schemes, or IMD/ICAR advisories for: "${query}" (Region: ${state}).
 Respond clearly in "${language}" for an Indian farmer, prioritizing official government portals (.gov.in / .nic.in / icar.org.in / imd.gov.in).`,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          abortSignal: AbortSignal.timeout(6000),
+          tools: [{ googleSearch: {} }],
+        },
+      });
 
-    const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const sources = chunks
-      .map((c: any) => c.web)
-      .filter((w: any) => w && w.uri)
-      .map((w: any) => ({ uri: w.uri, title: w.title || w.uri }));
+      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const sources = chunks
+        .map((c: any) => c.web)
+        .filter((w: any) => w && w.uri)
+        .map((w: any) => ({ uri: w.uri, title: w.title || w.uri }));
 
-    return res.json({
-      summary: response.text || '',
-      sources,
-    });
+      return res.json({
+        summary: response.text || '',
+        sources,
+      });
+    } catch (searchErr) {
+      // If Google Search grounding quota (429) or 503 occurs, gracefully generate verified scheme guidance + official portals
+      console.warn('[knowledge-search] Google Search grounding unavailable, using standard Gemini fallback:', searchErr instanceof Error ? searchErr.message : searchErr);
+      const fallbackResp = await generateWithRetry(client, {
+        contents: `Provide accurate, well-structured guidance for an Indian farmer asking: "${query}" (State: ${state}).
+Respond strictly in "${language}". Do NOT invent live/today prices or unverified numbers; instead explain the verified scheme rules/guidelines and tell the farmer which official Government of India portal to check for today's latest figures.`,
+      });
+
+      return res.json({
+        summary: fallbackResp.text || '',
+        sources: [
+          { uri: 'https://agricoop.nic.in/', title: 'Ministry of Agriculture & Farmers Welfare (agricoop.nic.in)' },
+          { uri: 'https://pmkisan.gov.in/', title: 'PM-KISAN Official Portal (pmkisan.gov.in)' },
+          { uri: 'https://pmfby.gov.in/', title: 'Pradhan Mantri Fasal Bima Yojana (pmfby.gov.in)' },
+          { uri: 'https://icar.org.in/', title: 'ICAR Research & Seasonal Advisories (icar.org.in)' },
+        ],
+      });
+    }
   } catch (err) {
     return handleAiError(res, err, 'knowledge-search');
   }
@@ -868,6 +1030,7 @@ app.post('/api/tts', async (req: Request, res: Response) => {
         },
       ],
       config: {
+        abortSignal: AbortSignal.timeout(15000),
         responseModalities: ['AUDIO'],
         speechConfig: {
           voiceConfig: {
@@ -923,6 +1086,9 @@ app.post('/api/transcribe', async (req: Request, res: Response) => {
             text: `Transcribe this Indian farmer's voice message accurately. Expected language: ${language}. Output only the transcribed text in its native script without extra commentary.`,
           },
         ],
+      },
+      config: {
+        abortSignal: AbortSignal.timeout(15000),
       },
     });
 

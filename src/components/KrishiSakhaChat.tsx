@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Dispatch, SetStateAction, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -7,6 +7,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  RotateCcw,
   Send,
   Volume2,
   VolumeX,
@@ -15,12 +16,16 @@ import {
 import { ChatMessage, ConsultationRecord, SavedRecommendation } from '../types/krishi';
 import { INDIAN_LANGUAGES, getLanguageByCode } from '../data/translations';
 import { compressImageToDataUrl, speakTextWithFallback, stopActiveSpeech } from '../utils/media';
+import { FormattedMessage } from './FormattedMessage';
 
 interface KrishiSakhaChatProps {
   languageCode: string;
   onChangeLanguage: (code: string) => void;
   locationLabel: string;
   farmerContext: string;
+  messages: ChatMessage[];
+  setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  onResetChat: () => void;
   initialPrompt?: string | null;
   onConsumeInitialPrompt?: () => void;
   onSaveConsultation: (record: ConsultationRecord) => void;
@@ -39,20 +44,15 @@ export function KrishiSakhaChat({
   onChangeLanguage,
   locationLabel,
   farmerContext,
+  messages,
+  setMessages,
+  onResetChat,
   initialPrompt,
   onConsumeInitialPrompt,
   onSaveConsultation,
   onSaveOffline,
 }: KrishiSakhaChatProps) {
   const activeLang = getLanguageByCode(languageCode);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: `${activeLang.greeting}\n\nYou can ask about crop diseases, insect attacks, fertilizers, irrigation, or soil health in ${activeLang.name}. Attach a plant photo or tap the microphone to speak.`,
-      timestamp: new Date().toISOString(),
-    },
-  ]);
   const [input, setInput] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
@@ -60,6 +60,7 @@ export function KrishiSakhaChat({
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [failedQuestion, setFailedQuestion] = useState<{ text: string; image?: string } | null>(null);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [builderCrop, setBuilderCrop] = useState('Wheat');
   const [builderIssue, setBuilderIssue] = useState('Yellowing leaves');
@@ -151,36 +152,25 @@ export function KrishiSakhaChat({
     }
   };
 
-  const handleSend = async (overrideText?: string) => {
-    const query = (overrideText ?? input).trim();
-    if (!query && !attachedImage) return;
-
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: query || 'Please inspect this uploaded plant photograph.',
-      imagePreview: attachedImage || undefined,
-      timestamp: new Date().toISOString(),
-    };
-
-    const nextMessages = [...messages, userMsg];
-    setMessages(nextMessages);
-    setInput('');
-    const currentImage = attachedImage;
-    setAttachedImage(null);
+  const sendMessagesToApi = async (
+    historyForServer: ChatMessage[],
+    questionText: string,
+    imageForReq?: string
+  ) => {
     setIsSending(true);
     setErrorBanner(null);
+    setFailedQuestion(null);
 
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: nextMessages.map((m) => ({ role: m.role, text: m.text })),
+          messages: historyForServer.map((m) => ({ role: m.role, text: m.text })),
           language: activeLang.name,
           locationContext: locationLabel,
           farmerContext,
-          imageBase64: currentImage || undefined,
+          imageBase64: imageForReq || undefined,
         }),
       });
 
@@ -202,16 +192,45 @@ export function KrishiSakhaChat({
         id: `con-${Date.now()}`,
         date: new Date().toISOString(),
         language: activeLang.name,
-        question: userMsg.text,
+        question: questionText,
         answer: replyText,
       });
     } catch (err) {
+      setFailedQuestion({ text: questionText, image: imageForReq });
       setErrorBanner(
         err instanceof Error ? err.message : 'KRISHI SAKHA could not respond right now.'
       );
     } finally {
       setIsSending(false);
     }
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    if (isSending) return;
+    const query = (overrideText ?? input).trim();
+    if (!query && !attachedImage) return;
+
+    const questionText = query || 'Please inspect this uploaded plant photograph.';
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: questionText,
+      imagePreview: attachedImage || undefined,
+      timestamp: new Date().toISOString(),
+    };
+
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
+    setInput('');
+    const currentImage = attachedImage;
+    setAttachedImage(null);
+
+    await sendMessagesToApi(nextMessages, questionText, currentImage || undefined);
+  };
+
+  const handleRetryFailed = async () => {
+    if (!failedQuestion || isSending) return;
+    await sendMessagesToApi(messages, failedQuestion.text, failedQuestion.image);
   };
 
   const handleToggleSpeech = async (msg: ChatMessage) => {
@@ -255,8 +274,10 @@ export function KrishiSakhaChat({
       consumedInitialRef.current = initialPrompt;
       void handleSend(initialPrompt);
       onConsumeInitialPrompt?.();
+    } else if (!initialPrompt) {
+      consumedInitialRef.current = null;
     }
-  });
+  }, [initialPrompt]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
@@ -274,35 +295,60 @@ export function KrishiSakhaChat({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <label htmlFor="sakha-lang" className="text-xs font-semibold text-[#14532D]">
-            Language:
-          </label>
-          <select
-            id="sakha-lang"
-            value={languageCode}
-            onChange={(e) => onChangeLanguage(e.target.value)}
-            className="bg-white border border-[#14532D]/25 rounded-lg px-3 py-2 text-sm font-medium text-[#1F2937] min-h-[42px]"
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label htmlFor="sakha-lang" className="text-xs font-semibold text-[#14532D]">
+              Language:
+            </label>
+            <select
+              id="sakha-lang"
+              value={languageCode}
+              onChange={(e) => onChangeLanguage(e.target.value)}
+              className="bg-white border border-[#14532D]/25 rounded-lg px-3 py-2 text-sm font-medium text-[#1F2937] min-h-[42px]"
+            >
+              {INDIAN_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.nativeName} ({l.name})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setErrorBanner(null);
+              setFailedQuestion(null);
+              onResetChat();
+            }}
+            className="px-3 py-2 bg-white border border-[#14532D]/20 text-[#14532D] text-xs font-semibold rounded-lg hover:bg-[#14532D]/5 inline-flex items-center gap-1.5 cursor-pointer min-h-[42px]"
           >
-            {INDIAN_LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.nativeName} ({l.name})
-              </option>
-            ))}
-          </select>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>New Chat</span>
+          </button>
         </div>
       </div>
 
       {errorBanner && (
         <div
           role="alert"
-          className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex items-start gap-3"
+          className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex flex-wrap items-center gap-3"
         >
-          <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <p className="font-semibold">Service / Demo Mode Notice</p>
+          <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
+          <div className="flex-1 min-w-[200px]">
+            <p className="font-semibold">Temporary Service Notice</p>
             <p className="mt-0.5 text-xs sm:text-sm">{errorBanner}</p>
           </div>
+          {failedQuestion && (
+            <button
+              type="button"
+              disabled={isSending}
+              onClick={handleRetryFailed}
+              className="px-3.5 py-2 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Retry Question</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setErrorBanner(null)}
@@ -324,9 +370,9 @@ export function KrishiSakhaChat({
                 className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3.5 text-sm leading-relaxed ${
                     m.role === 'user'
-                      ? 'bg-[#14532D] text-[#FAFAF0]'
+                      ? 'bg-[#14532D] text-[#FAFAF0] whitespace-pre-wrap'
                       : 'bg-[#F4F6EA] border border-[#14532D]/10 text-[#1F2937]'
                   }`}
                 >
@@ -337,7 +383,7 @@ export function KrishiSakhaChat({
                       className="max-h-52 rounded-lg mb-3 border border-white/20 object-cover"
                     />
                   )}
-                  <div>{m.text}</div>
+                  {m.role === 'assistant' ? <FormattedMessage text={m.text} /> : <div>{m.text}</div>}
                 </div>
 
                 {m.role === 'assistant' && (

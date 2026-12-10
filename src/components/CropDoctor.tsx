@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
+  RotateCcw,
   ShieldAlert,
   Upload,
   Volume2,
@@ -338,12 +339,23 @@ export function CropDoctor({ languageCode, onLogDetection, onSaveOffline }: Crop
         {/* Results Column */}
         <div className="lg:col-span-7 space-y-5">
           {error && (
-            <div role="alert" className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex items-start gap-3">
-              <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-              <div>
+            <div role="alert" className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex flex-wrap items-center gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
+              <div className="flex-1 min-w-[200px]">
                 <p className="font-semibold">Analysis Notice</p>
                 <p className="mt-0.5 text-xs sm:text-sm">{error}</p>
               </div>
+              {imagePreview && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleAnalyze}
+                  className="px-3.5 py-2 bg-[#14532D] text-[#FAFAF0] text-xs font-semibold rounded-lg hover:bg-[#166534] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Retry Analysis</span>
+                </button>
+              )}
             </div>
           )}
 
