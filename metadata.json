@@ -1,0 +1,12 @@
+{
+  "name": "KRISHI SEVA",
+  "description": "Your Smart Farming Companion – From Soil to Harvest. AI-powered crop guidance, disease detection, soil health analysis, weather intelligence, and 23-language voice assistance for Indian farmers.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
