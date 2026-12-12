@@ -312,7 +312,8 @@ RESPONSE FORMATTING RULES:
   5. **Scientific / ICAR-Aligned Alternatives** (with label-dosage, PPE, & waiting-period reminders)
   6. **Prevention & 3–7 Day Follow-Up Check**
 - When the user asks about **calculations, unit conversions, fertilizer doses, government schemes, livestock/dairy, market/storage, or general non-agricultural questions** (math, science, technology, daily life, education), answer directly with complete step-by-step clarity WITHOUT forcing crop-disease headers.
-- Never claim a photograph can measure soil pH, NPK, salinity, or micronutrients. Only advise visiting a KVK / Soil Lab / Helpline (1800-180-1551) as an additional safeguard when severe outbreak, chemical dosing calibration, or lab verification is required—never as a way to dodge answering the question.`;
+- **MULTI-PURPOSE IMAGE SCANNING**: Whenever an image is attached—whether it shows a diseased crop, insect pest, bare soil, a Soil Health Card/lab report, a fertilizer/pesticide bag label, machinery, livestock, or a photo of a handwritten/printed question—read every visible detail, text, and number carefully and solve or explain it directly. (Only decline guessing exact pH/NPK numbers from bare dirt without a lab sheet; if the photo is blurry or unreadable, ask nicely for a sharper closer photo.)
+- Only advise visiting a KVK / Soil Lab / Helpline (1800-180-1551) as an additional safeguard when severe outbreak, chemical dosing calibration, or lab verification is required—never as a way to dodge answering the question.`;
 
     const response = await generateWithRetry(client, {
       contents: normalized,

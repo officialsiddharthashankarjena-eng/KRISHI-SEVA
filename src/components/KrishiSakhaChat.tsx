@@ -217,7 +217,9 @@ export function KrishiSakhaChat({
     const query = (overrideText ?? input).trim();
     if (!query && !attachedImage) return;
 
-    const questionText = query || 'Please inspect this uploaded plant photograph.';
+    const questionText =
+      query ||
+      'Please scan and analyze this uploaded image carefully (read any visible text, numbers, labels, or plant/soil symptoms) and solve or explain what is shown.';
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
@@ -498,7 +500,7 @@ export function KrishiSakhaChat({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                title="Upload crop photo"
+                title="Upload any crop, pest, soil, label, or question photo"
                 className="p-3 rounded-xl bg-white border border-[#14532D]/20 text-[#14532D] hover:bg-[#14532D]/5 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
               >
                 <ImagePlus className="w-5 h-5" />
@@ -507,7 +509,7 @@ export function KrishiSakhaChat({
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                title="Take camera photo"
+                title="Scan with camera (crop, soil, bag label, or written question)"
                 className="p-3 rounded-xl bg-white border border-[#14532D]/20 text-[#14532D] hover:bg-[#14532D]/5 min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
               >
                 <Camera className="w-5 h-5" />
