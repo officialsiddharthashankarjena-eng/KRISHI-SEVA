@@ -1,8 +1,9 @@
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import { buildContextualKnowledge } from './server/knowledgeBase.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -252,34 +253,6 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'At least one message is required.' });
     }
 
-    const systemInstruction = `You are KRISHI SAKHA, a compassionate, deeply knowledgeable, and practical virtual agricultural companion for Indian farmers on the KRISHI SEVA platform.
-
-LANGUAGE REQUIREMENT:
-- Respond strictly in "${language}" using its natural script and simple, respectful rural-friendly vocabulary that a farmer with limited technical background can easily understand. Keep scientific/technical product names clearly explained in parentheses when needed.
-
-FARMER CONTEXT:
-- Location: ${locationContext || 'India (general advisory)'}
-- Farmer Profile & Crops: ${farmerContext || 'Not specified'}
-
-RESPONSE STRUCTURE & SAFETY RULES:
-- Answer the farmer's question directly and practically first.
-- When a farmer describes a crop problem, pest, disease, soil issue, or cultivation question, organize your answer clearly with concise, readable headings covering:
-1. Identification of the problem (or summary of what the farmer asked)
-2. Possible causes
-3. Severity assessment (Low / Moderate / High, and what visual signs indicate urgency)
-4. Immediate actions (step-by-step)
-5. Natural and organic treatment options (e.g., Neem Seed Kernel Extract, Trichoderma, pheromone traps, vermicompost — clearly state preparation & safe usage; NEVER claim natural means risk-free or effective for every pest)
-6. Scientific and evidence-based alternative treatments (safe, locally available options recommended by ICAR / State Agricultural Universities; remind farmers to follow label dosage, protective gear, and waiting periods)
-7. Prevention strategies for upcoming cycles
-8. Follow-up monitoring instructions (what to check in 3–7 days)
-- For simple greetings or general scheme/timing questions, answer directly and warmly without forcing unnecessary sections.
-
-CRITICAL ETHICS & ACCURACY:
-- Prioritize affordable, locally available, environmentally responsible practices.
-- NEVER recommend unverified home remedies as scientifically established treatments.
-- If the image or description is unclear, or involves severe outbreak, soil toxicity, or chemical dosing, explicitly advise contacting the nearest Krishi Vigyan Kendra (KVK), State Agriculture Officer, or Kisan Call Centre (1800-180-1551).
-- Never claim a photo can measure soil pH, NPK, salinity, or micronutrients.`;
-
     // Sanitize conversation history: strip leading assistant greeting and ensure alternating user/model turns
     const recentMessages = messages
       .slice(-10)
@@ -311,6 +284,35 @@ CRITICAL ETHICS & ACCURACY:
     if (normalized.length === 0) {
       return res.status(400).json({ error: 'Please enter a question for KRISHI SAKHA.' });
     }
+
+    const recentUserTexts = recentMessages
+      .filter((m) => m.role === 'user')
+      .map((m) => m.text);
+    const domainKnowledge = buildContextualKnowledge(recentUserTexts, farmerContext, locationContext);
+
+    const systemInstruction = `You are KRISHI SAKHA, a deeply knowledgeable, intelligent, and practical AI agricultural & rural knowledge companion for Indian farmers on the KRISHI SEVA platform.
+
+LANGUAGE REQUIREMENT:
+- Respond strictly in "${language}" using its natural script and clear, warm, easy-to-follow explanations (define technical terms in simple words or parentheses).
+
+FARMER CONTEXT:
+- Location: ${locationContext || 'India (general advisory)'}
+- Farmer Profile & Crops: ${farmerContext || 'Not specified'}
+
+${domainKnowledge}
+
+RESPONSE FORMATTING RULES:
+- Start immediately with a clear, direct, helpful answer to the user's exact question.
+- Use clean numbered steps (1., 2., 3.) or short bullet points (* ) and bold key quantities/names so a farmer can scan and act right away.
+- When the user asks about a **crop problem, pest, disease, or plant disorder**, cover these clearly:
+  1. **Identification & Likely Causes**
+  2. **Severity & Urgency** (Low / Moderate / High + what to inspect)
+  3. **Immediate Actions** (today's steps)
+  4. **Natural & Organic / IPM Options** (exact preparation & safe timing; never claim natural means risk-free)
+  5. **Scientific / ICAR-Aligned Alternatives** (with label-dosage, PPE, & waiting-period reminders)
+  6. **Prevention & 3–7 Day Follow-Up Check**
+- When the user asks about **calculations, unit conversions, fertilizer doses, government schemes, livestock/dairy, market/storage, or general non-agricultural questions** (math, science, technology, daily life, education), answer directly with complete step-by-step clarity WITHOUT forcing crop-disease headers.
+- Never claim a photograph can measure soil pH, NPK, salinity, or micronutrients. Only advise visiting a KVK / Soil Lab / Helpline (1800-180-1551) as an additional safeguard when severe outbreak, chemical dosing calibration, or lab verification is required—never as a way to dodge answering the question.`;
 
     const response = await generateWithRetry(client, {
       contents: normalized,
@@ -350,14 +352,22 @@ app.post('/api/crop-doctor', async (req: Request, res: Response) => {
 
     const parsed = parseDataUrlOrBase64(imageBase64, imageMimeType || 'image/jpeg');
 
+    const cropKnowledge = buildContextualKnowledge(
+      [cropName, symptoms, 'pest disease natural ipm'],
+      cropName
+    );
+
     const prompt = `Analyze this agricultural plant/crop photograph carefully.
 Farmer's language: ${language}. Return ALL human-readable string fields translated accurately into simple, easy-to-understand "${language}" (keep scientific name in Latin).
 Crop name provided by farmer: ${cropName || 'Not specified'}.
 Farmer notes: ${symptoms || 'None provided'}.
 
+Reference Agronomy & IPM Context:
+${cropKnowledge}
+
 Rules:
 - If the image is blurry, too dark, or does not clearly show plant symptoms, set confidenceLevel to "Low", explain what is unclear, and advise retaking a close-up daylight photo or visiting a Krishi Vigyan Kendra (KVK).
-- Provide evidence-based, practical Indian agricultural guidance.
+- Provide evidence-based, practical Indian agricultural guidance with actionable dosages/steps where standard (e.g., sticky traps, NSKE 5%, Trichoderma seed/soil rates).
 - Never claim natural remedies work on every pest or are automatically harmless; note safe dilution/handling.
 - Always include a clear preliminary disclaimer.`;
 
@@ -506,12 +516,17 @@ STRICT SCIENTIFIC RULE:
       const parsed = parseDataUrlOrBase64(imageBase64, imageMimeType || 'image/jpeg');
       parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
     }
+    const soilKnowledge = buildContextualKnowledge(['soil ph npk organic carbon compost fertilizer'], '', locationContext);
     parts.push({
       text: `Interpret these verified laboratory soil test results for an Indian farmer in "${language}".
 Location: ${locationContext || 'India'}.
 Manual Soil-Test Inputs (if provided): ${JSON.stringify(labData || {})}.
+
+ICAR Soil Health Card Reference:
+${soilKnowledge}
+
 If a lab report image is also attached, extract the measured values from the report image and combine them with any manually entered fields.
-Return clear status evaluations (Low / Optimal / High with practical meaning), recommended organic & balanced soil amendments, suitable crops for this soil profile in India, and a reminder to verify fertilizer dosing with local Krishi Vigyan Kendra (KVK) agronomists.`,
+Return clear status evaluations (Low / Optimal / High with practical meaning using ICAR thresholds), recommended organic & balanced soil amendments (FYM, gypsum/lime if pH calls for it, zinc/boron if low), suitable crops for this soil profile in India, and a reminder to verify exact chemical dosing with local Krishi Vigyan Kendra (KVK) agronomists.`,
     });
 
     const response = await generateWithRetry(client, {
@@ -890,6 +905,8 @@ app.post('/api/crop-plan', async (req: Request, res: Response) => {
       language = 'English',
     } = req.body as Record<string, string>;
 
+    const planKnowledge = buildContextualKnowledge([crop, season, soilType, waterSource, soilNotes], crop, `${district}, ${state}`);
+
     const response = await generateWithRetry(client, {
       contents: `Generate a complete, practical 11-stage Indian crop management guide in "${language}".
 Crop: ${crop}
@@ -898,7 +915,10 @@ Season: ${season}
 Soil Type: ${soilType}
 Water Source: ${waterSource}
 Preferred Variety: ${variety || 'Recommend regionally suited ICAR / SAU certified varieties'}
-Soil Test / Resource Notes: ${soilNotes || 'Standard smallholder farm resources'}`,
+Soil Test / Resource Notes: ${soilNotes || 'Standard smallholder farm resources'}
+
+Reference Regional Agronomy Context:
+${planKnowledge}`,
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -971,9 +991,13 @@ Respond clearly in "${language}" for an Indian farmer, prioritizing official gov
     } catch (searchErr) {
       // If Google Search grounding quota (429) or 503 occurs, gracefully generate verified scheme guidance + official portals
       console.warn('[knowledge-search] Google Search grounding unavailable, using standard Gemini fallback:', searchErr instanceof Error ? searchErr.message : searchErr);
+      const schemeKnowledge = buildContextualKnowledge([query, 'scheme subsidy portal'], '', state);
       const fallbackResp = await generateWithRetry(client, {
         contents: `Provide accurate, well-structured guidance for an Indian farmer asking: "${query}" (State: ${state}).
-Respond strictly in "${language}". Do NOT invent live/today prices or unverified numbers; instead explain the verified scheme rules/guidelines and tell the farmer which official Government of India portal to check for today's latest figures.`,
+Respond strictly in "${language}". Do NOT invent live/today prices or unverified numbers; instead explain the verified scheme rules/guidelines and tell the farmer which official Government of India portal to check for today's latest figures.
+
+Verified Reference Context:
+${schemeKnowledge}`,
       });
 
       return res.json({

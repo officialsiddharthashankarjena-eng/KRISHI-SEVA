@@ -33,10 +33,11 @@ interface KrishiSakhaChatProps {
 }
 
 const STARTER_PROMPTS = [
-  'My wheat leaves are turning yellow from the tips. What could be the cause and next step?',
-  'How do I control aphids on mustard safely using IPM and neem before flowering?',
-  'What is the best irrigation schedule and basal fertilizer approach for Kharif paddy?',
-  'My tomato plants have curled leaves and small white insects underneath. How should I act?',
+  'My wheat leaves are turning yellow after first irrigation. What is the cause and exact next step?',
+  'How much Urea (46% N) do I need per acre to supply 25 kg of Nitrogen, and when should I apply it?',
+  'How do I prepare 5% Neem Seed Kernel Extract (NSKE) at home and use it safely against pests?',
+  'Explain Kisan Credit Card (KCC) interest benefits and PMFBY crop insurance claim rules.',
+  'How should I feed a lactating dairy cow/buffalo and prevent mastitis naturally?',
 ];
 
 export function KrishiSakhaChat({
@@ -545,7 +546,7 @@ export function KrishiSakhaChat({
                 placeholder={
                   isRecording
                     ? 'Listening... tap microphone again when finished speaking.'
-                    : `Ask KRISHI SAKHA in ${activeLang.name} (crops, pests, fertilizers, irrigation)...`
+                    : `Ask KRISHI SAKHA anything in ${activeLang.name} (crops, pests, fertilizer math, dairy, govt schemes, or general questions)...`
                 }
                 className="flex-1 bg-white border border-[#14532D]/20 rounded-xl px-3.5 py-2.5 text-sm text-[#1F2937] focus:outline-none focus:border-[#14532D] resize-none"
               />
@@ -649,7 +650,7 @@ export function KrishiSakhaChat({
               How KRISHI SAKHA Guides You
             </h3>
             <p>
-              Every consultation covers problem identification, likely causes, severity level, immediate steps, organic/IPM solutions, scientific alternatives, and 3–7 day follow-up checks.
+              Ask anything—crop diseases, soil & fertilizer calculations, dairy & livestock care, government welfare schemes, unit conversions, or everyday questions.
             </p>
             <p className="font-medium text-[#14532D]">
               For severe crop outbreaks, chemical pesticide calibration, or soil toxicity, verify directly with your district Krishi Vigyan Kendra (KVK) or call 1800-180-1551.
